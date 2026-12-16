@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <title>Mithun84 — অচেনা একজনের সাথে আড্ডা</title>
+  <meta name="description" content="অ্যাকাউন্ট ছাড়াই অচেনা একজনের সাথে বাংলা বা ইংরেজিতে চ্যাট। শুধু ১৮+।">
+  <meta property="og:title" content="Mithun84 — অচেনা একজনের সাথে আড্ডা">
+  <meta property="og:image" content="https://mithun84.com/share.jpg">
+  <link rel="icon" href="/icon.png">
+  <link rel="apple-touch-icon" href="/icon.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <a href="/" class="brand"><img src="/icon.png" alt="" width="40" height="40"><span>Mithun<b>84</b></span></a>
+    <button id="theme" class="icon-btn" type="button" aria-label="লাইট বা ডার্ক মোড">◐</button>
+  </header>
+
+  <main>
+    <section id="home">
+      <img class="logo" src="/logo.jpg" alt="Mithun84 লোগো" width="640" height="440">
+      <h1>অচেনা একজনের সাথে আড্ডা দিন</h1>
+      <p class="sub">নাম লাগবে না, অ্যাকাউন্ট লাগবে না। বাংলা বা ইংরেজিতে লিখুন।</p>
+      <label class="agree">
+        <input type="checkbox" id="agree">
+        <span>আমার বয়স ১৮ বা বেশি, এবং আমি <a href="/rules" target="_blank">নিয়ম</a> ও <a href="/privacy" target="_blank">প্রাইভেসি</a> মেনে নিচ্ছি।</span>
+      </label>
+      <button id="start" class="primary" type="button" disabled>চ্যাট শুরু করুন</button>
+      <p id="online" class="sub" aria-live="polite"></p>
+    </section>
+
+    <section id="chat" hidden>
+      <div class="bar">
+        <span id="status" role="status">খোঁজা হচ্ছে…</span>
+        <span class="actions">
+          <button id="report" type="button">রিপোর্ট</button>
+          <button id="block" type="button">ব্লক</button>
+        </span>
+      </div>
+      <ol id="log" aria-live="polite"></ol>
+      <div id="typing" class="sub" hidden>লিখছে…</div>
+      <form id="form">
+        <button id="next" type="button">শেষ</button>
+        <input id="text" autocomplete="off" maxlength="500" placeholder="মেসেজ লিখুন…" aria-label="মেসেজ">
+        <button class="primary" type="submit">পাঠান</button>
+      </form>
+    </section>
+  </main>
+
+  <dialog id="reportBox">
+    <form method="dialog">
+      <h2>কেন রিপোর্ট করছেন?</h2>
+      <p class="sub">এই চ্যাটের শেষ ৫০টি মেসেজ পর্যালোচনার জন্য যাবে।</p>
+      <button value="abuse">গালি বা হয়রানি</button>
+      <button value="sexual">অশ্লীল বা যৌন কথা</button>
+      <button value="under18">১৮ বছরের কম মনে হচ্ছে</button>
+      <button value="spam">স্প্যাম বা প্রতারণা</button>
+      <button value="other">অন্য কিছু</button>
+      <button value="">বাতিল</button>
+    </form>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>
