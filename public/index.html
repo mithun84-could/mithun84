@@ -19,15 +19,45 @@
 
   <main>
     <section id="home">
-      <img class="logo" src="/logo.jpg" alt="Mithun84 লোগো" width="640" height="440">
-      <h1>অচেনা একজনের সাথে আড্ডা দিন</h1>
-      <p class="sub">নাম লাগবে না, অ্যাকাউন্ট লাগবে না। বাংলা বা ইংরেজিতে লিখুন।</p>
-      <label class="agree">
-        <input type="checkbox" id="agree">
-        <span>আমার বয়স ১৮ বা বেশি, এবং আমি <a href="/rules" target="_blank">নিয়ম</a> ও <a href="/privacy" target="_blank">প্রাইভেসি</a> মেনে নিচ্ছি।</span>
-      </label>
-      <button id="start" class="primary" type="button" disabled>চ্যাট শুরু করুন</button>
-      <p id="online" class="sub" aria-live="polite"></p>
+      <div class="hero-copy">
+        <div class="eyebrow"><span></span> নেটওয়ার্কে যুক্ত আছে</div>
+        <h1>একটু কথা বলুন,<br><em>নতুন মানুষের</em> সাথে।</h1>
+        <p class="sub">নাম বা অ্যাকাউন্ট নয়—শুধু একজন অচেনা মানুষের সাথে শুরু করুন এক আনন্দের আড্ডা।</p>
+        <div class="features" aria-label="সুবিধাসমূহ">
+          <span>কোনো সাইন-আপ নেই</span>
+          <span>একদম ফ্রি</span>
+          <span>বাংলা ও ইংরেজি</span>
+        </div>
+        <label class="agree">
+          <input type="checkbox" id="agree">
+          <span>আমার বয়স ১৮ বা বেশি, এবং আমি <a href="/rules" target="_blank">নিয়ম</a> ও <a href="/privacy" target="_blank">প্রাইভেসি</a> মেনে নিচ্ছি।</span>
+        </label>
+        <button id="start" class="primary" type="button" disabled>
+          <span>এখনই আড্ডা শুরু করুন</span>
+          <b aria-hidden="true">→</b>
+        </button>
+        <p id="online" class="sub online" aria-live="polite"></p>
+      </div>
+
+      <div class="hero-art" aria-label="চ্যাটের নমুনা">
+        <div class="glow glow-one"></div>
+        <div class="glow glow-two"></div>
+        <div class="chat-card chat-card-main">
+          <div class="chat-card-top">
+            <div class="avatar">অ</div>
+            <div><strong>অচেনা বন্ধু</strong><span>এখনই যুক্ত</span></div>
+            <i></i>
+          </div>
+          <div class="bubbles">
+            <div class="bubble theirs">আজকের দিনটা কেমন কাটলো?</div>
+            <div class="bubble mine">চমৎকার! একটু গান শুনছিলাম 🎧</div>
+            <div class="bubble theirs">কোন গানটা?</div>
+          </div>
+          <div class="fake-input"><span>একটু মেসেজ লিখুন...</span><b>➤</b></div>
+        </div>
+        <div class="floating-card floating-card-one"><span>১৮+</span><strong>সেফ ও প্রাপ্তবয়স্ক</strong></div>
+        <div class="floating-card floating-card-two"><span>●</span><strong>তাত্ক্ষণিক কানেকশন</strong></div>
+      </div>
     </section>
 
     <section id="chat" hidden>
