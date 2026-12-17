@@ -30,9 +30,66 @@ if ($('start')) {
   let lastTyping = 0;
   let typingTimer;
   let unseen = 0;
+  let turnstileToken = '';
+  let turnstileWidget;
+  let turnstileVerified = false;
+  let accessBlocked = false;
 
   const log = $('log');
   const send = (o) => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+
+  function updateStartButton() {
+    $('start').disabled = accessBlocked || !$('agree').checked || !(turnstileVerified || turnstileToken);
+  }
+
+  function resetTurnstile(message) {
+    turnstileToken = '';
+    if (message) $('turnstileStatus').textContent = message;
+    if (window.turnstile && turnstileWidget !== undefined) window.turnstile.reset(turnstileWidget);
+    updateStartButton();
+  }
+
+  function initializeTurnstile() {
+    const element = $('turnstile');
+    const sitekey = element.dataset.sitekey;
+    if (!sitekey || sitekey.startsWith('REPLACE_')) {
+      $('turnstileStatus').textContent = 'Security verification is not configured. Please contact the site owner.';
+      updateStartButton();
+      return;
+    }
+
+    window.mithun84TurnstileLoaded = () => {
+      try {
+        turnstileWidget = window.turnstile.render(element, {
+          sitekey,
+          action: 'chat_start',
+          size: 'flexible',
+          callback(token) {
+            turnstileToken = token;
+            $('turnstileStatus').textContent = 'Verification complete. You can start chatting.';
+            updateStartButton();
+          },
+          'expired-callback'() {
+            resetTurnstile('Security check expired. Please complete it again.');
+          },
+          'error-callback'() {
+            resetTurnstile('Security check failed. Please try again.');
+          }
+        });
+      } catch {
+        $('turnstileStatus').textContent = 'Could not initialize the security check. Please refresh the page.';
+      }
+    };
+
+    const script = document.createElement('script');
+    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?onload=mithun84TurnstileLoaded&render=explicit';
+    script.async = true;
+    script.defer = true;
+    script.onerror = () => {
+      $('turnstileStatus').textContent = 'Could not load the security check. Please refresh the page.';
+    };
+    document.head.append(script);
+  }
 
   function connect(then) {
     if (ws && ws.readyState === 1) return then && then();
@@ -43,6 +100,8 @@ if ($('start')) {
     ws.onmessage = (e) => e.data !== 'pong' && handle(JSON.parse(e.data));
     ws.onclose = () => {
       ws = null;
+      turnstileVerified = false;
+      resetTurnstile('Please complete the security check before your next chat.');
       if (state === 'chat' || state === 'waiting') {
         setState('ended', 'Connection lost');
       }
@@ -59,7 +118,7 @@ if ($('start')) {
     $('text').disabled = !live;
     $('form').querySelector('[type=submit]').disabled = !live;
     $('report').disabled = $('block').disabled = !(state === 'chat' || state === 'ended');
-    $('next').textContent = state === 'ended' ? 'New chat' : state === 'waiting' ? 'Cancel' : 'End chat';
+    $('next').textContent = state === 'waiting' ? 'Cancel' : 'Next / Skip';
     if (!live) $('typing').hidden = true;
   }
 
@@ -73,10 +132,16 @@ if ($('start')) {
   }
 
   function start() {
+    if (accessBlocked) return;
+    if (!turnstileVerified && !turnstileToken) {
+      setState('home');
+      $('turnstileStatus').textContent = 'Complete the security check before starting.';
+      return;
+    }
     connect(() => {
       log.textContent = '';
       setState('waiting', 'Finding someone…');
-      send({ t: 'start', agree: true });
+      send({ t: 'start', agree: true, turnstile: turnstileToken });
     });
   }
 
@@ -97,13 +162,20 @@ if ($('start')) {
         $('online').textContent = `Online now: ${m.online.toLocaleString('en-US')}`;
         if (m.banned) handle({ t: 'banned' });
         break;
+      case 'verified':
+        turnstileVerified = true;
+        turnstileToken = '';
+        $('turnstileStatus').textContent = 'Verification complete. You can start chatting.';
+        if (window.turnstile && turnstileWidget !== undefined) window.turnstile.reset(turnstileWidget);
+        updateStartButton();
+        break;
       case 'waiting':
         setState('waiting', 'Finding someone… hang tight');
         break;
       case 'matched':
         log.textContent = '';
         setState('chat', 'You’re connected');
-        add('note', 'Never share personal details, photos, or money. Report anything that feels wrong.');
+        add('note', 'Text only: links, photos, and videos are not allowed. Never share personal details or money.');
         $('text').focus();
         break;
       case 'msg':
@@ -128,7 +200,9 @@ if ($('start')) {
       }
       case 'rejected':
         log.querySelector(`[data-ref="${Number(m.ref)}"]`)?.remove();
-        add('note', 'Your message could not be sent because it contains inappropriate language.');
+        add('note', m.reason === 'link'
+          ? 'Links are not allowed. Please send text only.'
+          : 'Your message could not be sent because it contains inappropriate language.');
         break;
       case 'slow':
         log.querySelector(`[data-ref="${Number(m.ref)}"]`)?.remove();
@@ -181,35 +255,49 @@ if ($('start')) {
         add('note', 'This chat expired and has been deleted.');
         break;
       case 'underage':
+        accessBlocked = true;
+        updateStartButton();
         setState('ended', 'Chat closed');
-        add('note', 'Mithun84 is for adults 18 and older. Please do not use this site if you are under 18.');
+        add('note', 'Mithun84 is for adults 18 and older. This device has been banned for 1 year.');
         $('next').disabled = true;
         $('report').disabled = $('block').disabled = true;
         break;
       case 'banned':
+        accessBlocked = true;
+        updateStartButton();
         setState('ended', 'Chat temporarily unavailable');
-        add('note', 'Your access has been temporarily suspended following a report of rule violations.');
+        add('note', 'This device or network has been temporarily banned following reports of rule violations.');
         $('next').disabled = true;
         break;
+      case 'turnstile_error': {
+        setState('home');
+        const messages = {
+          unconfigured: 'Security verification is not configured. Please contact the site owner.',
+          unavailable: 'Security verification is temporarily unavailable. Please try again shortly.',
+          invalid: 'Security verification failed. Please complete it again.',
+          expired: 'Security check expired. Please complete it again.'
+        };
+        resetTurnstile(messages[m.reason] || messages.invalid);
+        break;
+      }
     }
   }
 
-  $('agree').onchange = () => ($('start').disabled = !$('agree').checked);
+  $('agree').onchange = updateStartButton;
   $('start').onclick = start;
 
   $('next').onclick = () => {
-    if (state === 'ended') return start();
+    if (accessBlocked) return;
     if (state === 'waiting') {
       send({ t: 'stop' });
       return setState('home');
     }
-    // Require confirmation before ending an active chat.
-    if ($('next').textContent === 'End chat') {
-      $('next').textContent = 'Tap to confirm';
-      setTimeout(() => state === 'chat' && ($('next').textContent = 'End chat'), 2500);
-    } else {
-      send({ t: 'stop' });
+    if (state === 'chat') {
+      setState('waiting', 'Finding someone…');
+      send({ t: 'next' });
+      return;
     }
+    start();
   };
 
   $('form').onsubmit = (e) => {
@@ -265,5 +353,6 @@ if ($('start')) {
   new MutationObserver(() => { if ($('status').textContent.includes('Finding')) $('next').disabled = false; })
     .observe($('status'), { childList: true, subtree: true, characterData: true });
 
+  initializeTurnstile();
   connect();
 }
