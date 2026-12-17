@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { hideContacts, hasBlockedWord, seemsUnderage } from './filter.js';
+import { createVapidKeys, validEndpoint, pushRequest } from './push.js';
 
 const MAX_TEXT = 500;
 const KEEP_AFTER_END = 2 * 60 * 1000; // চ্যাট শেষে রিপোর্টের জন্য ২ মিনিট
@@ -29,6 +30,7 @@ export class Lobby extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.failedLogins = new Map();
+    this.lastPush = new Map();
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
       CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, a_dev TEXT, a_ip TEXT, b_dev TEXT, b_ip TEXT, ended INTEGER);
@@ -38,6 +40,7 @@ export class Lobby extends DurableObject {
         by_dev TEXT, by_ip TEXT, target_dev TEXT, target_ip TEXT, transcript TEXT);
       CREATE TABLE IF NOT EXISTS bans (key TEXT PRIMARY KEY, until INTEGER, note TEXT);
       CREATE TABLE IF NOT EXISTS friends (id TEXT PRIMARY KEY, a TEXT, b TEXT, at INTEGER, UNIQUE (a, b));
+      CREATE TABLE IF NOT EXISTS push (dev TEXT PRIMARY KEY, endpoint TEXT, origin TEXT, at INTEGER);
       CREATE TABLE IF NOT EXISTS blocks (a TEXT, b TEXT, until INTEGER, PRIMARY KEY (a, b));
     `);
     let salt = this.one('SELECT v FROM meta WHERE k = ?', 'salt')?.v;
@@ -87,6 +90,12 @@ export class Lobby extends DurableObject {
     this.ctx.acceptWebSocket(server, [sid]);
     server.serializeAttachment({ sid, dev, ip, state: 'idle', times: [], chat: null, partner: null });
     this.send(server, { t: 'hello', online: this.sockets().length, banned: this.banned(dev, ip) });
+    if (!this.banned(dev, ip)) {
+      for (const other of this.sockets()) {
+        const o = other.deserializeAttachment();
+        if (o.state === 'calling' && this.friendOf({ dev }, o.call) === o.dev) this.send(server, { t: 'incoming', id: o.call });
+      }
+    }
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -109,7 +118,7 @@ export class Lobby extends DurableObject {
   }
 
   async webSocketMessage(ws, raw) {
-    if (typeof raw !== 'string' || raw.length > 20000) return;
+    if (typeof raw !== 'string' || raw.length > 40000) return;
     let msg;
     try {
       msg = JSON.parse(raw);
@@ -158,12 +167,21 @@ export class Lobby extends DurableObject {
       case 'rtc':
         // ভয়েস কলের সংকেত: শুধু বন্ধুদের চ্যাটে, সার্ভারে কিছু রাখা হয় না
         if (me.state === 'chat' && me.friend && ['offer', 'answer', 'end', 'decline'].includes(msg.kind)) {
-          const sdp = typeof msg.sdp === 'string' && msg.sdp.length <= 15000 ? msg.sdp : '';
-          this.relay(me, { t: 'rtc', kind: msg.kind, sdp });
+          const sdp = typeof msg.sdp === 'string' && msg.sdp.length <= 30000 ? msg.sdp : '';
+          this.relay(me, { t: 'rtc', kind: msg.kind, sdp, video: msg.video === true });
         }
         break;
       case 'friend':
         this.friendRequest(ws, me);
+        break;
+      case 'vapid':
+        this.send(ws, { t: 'vapid', key: (await this.vapid()).publicKey });
+        break;
+      case 'push':
+        if (typeof msg.endpoint === 'string' && validEndpoint(msg.endpoint) && msg.origin?.length < 200) {
+          this.sql.exec('INSERT OR REPLACE INTO push (dev, endpoint, origin, at) VALUES (?, ?, ?, ?)', me.dev, msg.endpoint, String(msg.origin), Date.now());
+          this.send(ws, { t: 'pushok' });
+        }
         break;
       case 'friends':
         this.friendList(ws, me, msg.ids);
@@ -271,7 +289,7 @@ export class Lobby extends DurableObject {
     if (!Array.isArray(ids)) return;
     const list = ids.slice(0, MAX_FRIENDS).filter((id) => typeof id === 'string').map((id) => {
       const dev = this.friendOf(me, id);
-      return { id, exists: !!dev, online: !!dev && this.socketsOf(dev).length > 0 };
+      return { id, exists: !!dev, online: !!dev && this.socketsOf(dev).length > 0, push: !!dev && this.hasPush(dev) };
     });
     this.send(ws, { t: 'friends', list });
   }
@@ -283,15 +301,42 @@ export class Lobby extends DurableObject {
     const dev = this.friendOf(me, id);
     if (!dev) return this.send(ws, { t: 'nofriend', id });
     const all = this.socketsOf(dev);
-    if (!all.length) return this.send(ws, { t: 'nocall', why: 'offline' });
     const free = all.filter((w) => w.deserializeAttachment().state !== 'chat');
-    if (!free.length) return this.send(ws, { t: 'nocall', why: 'busy' });
+    if (all.length && !free.length) return this.send(ws, { t: 'nocall', why: 'busy' });
+    const pushable = this.hasPush(dev);
+    if (!all.length && !pushable) return this.send(ws, { t: 'nocall', why: 'offline' });
     me.state = 'calling';
     me.call = id;
     me.chat = me.partner = null;
     this.save(ws, me);
-    this.send(ws, { t: 'calling', id });
+    this.send(ws, { t: 'calling', id, notified: !all.length });
     for (const w of free) this.send(w, { t: 'incoming', id });
+    if (pushable) this.ctx.waitUntil(this.notify(dev));
+  }
+
+  async vapid() {
+    const saved = this.one('SELECT v FROM meta WHERE k = ?', 'vapid');
+    if (saved) return JSON.parse(saved.v);
+    const keys = await createVapidKeys();
+    this.sql.exec('INSERT OR IGNORE INTO meta (k, v) VALUES (?, ?)', 'vapid', JSON.stringify(keys));
+    return JSON.parse(this.one('SELECT v FROM meta WHERE k = ?', 'vapid').v);
+  }
+
+  hasPush(dev) {
+    return !!this.one('SELECT 1 AS x FROM push WHERE dev = ?', dev);
+  }
+
+  async notify(dev) {
+    const sub = this.one('SELECT endpoint, origin FROM push WHERE dev = ?', dev);
+    if (!sub || Date.now() - (this.lastPush.get(dev) || 0) < 30000) return;
+    this.lastPush.set(dev, Date.now());
+    try {
+      const res = await fetch(sub.endpoint, await pushRequest(sub.endpoint, await this.vapid(), sub.origin));
+      if (res.status === 404 || res.status === 410) this.sql.exec('DELETE FROM push WHERE dev = ?', dev);
+      else if (!res.ok) console.log('push failed', res.status);
+    } catch (e) {
+      console.log('push error', e.message);
+    }
   }
 
   caller(me, id) {
@@ -445,6 +490,7 @@ export class Lobby extends DurableObject {
     this.sql.exec('DELETE FROM chats WHERE ended <= ?', cutoff);
     this.sql.exec('DELETE FROM reports WHERE at < ?', now - REPORT_KEEP);
     this.sql.exec('DELETE FROM friends WHERE at < ?', now - FRIEND_KEEP);
+    this.sql.exec('DELETE FROM push WHERE at < ?', now - FRIEND_KEEP);
     this.sql.exec('DELETE FROM bans WHERE until < ?', now);
     this.sql.exec('DELETE FROM blocks WHERE until < ?', now);
     if (this.one('SELECT 1 AS x FROM chats WHERE ended IS NOT NULL LIMIT 1')) await this.schedule(KEEP_AFTER_END);

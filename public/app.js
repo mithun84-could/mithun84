@@ -40,6 +40,9 @@ if ($('start')) {
   let offer = null;
   let callSeq = 0;
   let ringTimer;
+  let callVideo = false;
+  let waitTimer;
+  let subscribed = false;
 
   // Friend nicknames are kept only in this browser.
   let friends = [];
@@ -59,8 +62,8 @@ if ($('start')) {
       const chat = document.createElement('button');
       chat.type = 'button';
       chat.className = 'primary';
-      chat.textContent = 'Chat';
-      chat.disabled = !online.has(f.id);
+      chat.textContent = !online.has(f.id) && f.push ? 'Notify' : 'Chat';
+      chat.disabled = !online.has(f.id) && !f.push;
       chat.onclick = () => connect(() => {
         friendId = f.id;
         log.textContent = '';
@@ -77,6 +80,33 @@ if ($('start')) {
       li.append(name, chat, del);
       list.append(li);
     }
+    drawNotify();
+  }
+
+  // ---- Notifications ----
+  const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+
+  function drawNotify() {
+    $('notify').hidden = !canPush || subscribed || Notification.permission === 'denied';
+    const hint = !canPush ? 'To get notifications on iPhone, add this site to your Home Screen and open it from there.'
+      : Notification.permission === 'denied' ? 'Notifications are blocked. Allow them in your browser’s site settings.'
+      : subscribed ? 'Notifications are on.' : '';
+    $('notifyHint').textContent = hint;
+    $('notifyHint').hidden = !hint;
+  }
+
+  async function subscribe(key) {
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const raw = atob(key.replace(/-/g, '+').replace(/_/g, '/'));
+      const sub = (await reg.pushManager.getSubscription()) ||
+        (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(raw, (c) => c.charCodeAt(0)) }));
+      send({ t: 'push', endpoint: sub.endpoint, origin: location.origin });
+    } catch {
+      $('notifyHint').textContent = 'Could not turn on notifications in this browser.';
+      $('notifyHint').hidden = false;
+    }
   }
   function dropFriend(id) {
     friends = friends.filter((f) => f.id !== id);
@@ -85,7 +115,11 @@ if ($('start')) {
   }
 
   // ---- Voice call (friends only) ----
-  const voiceLabel = () => ($('voice').textContent = pc ? 'Hang up' : '📞 Call');
+  function voiceLabel() {
+    $('voice').textContent = pc ? 'Hang up' : '📞';
+    $('video').hidden = !!pc || state !== 'chat' || !friendId;
+    $('videoBox').hidden = !(pc && callVideo);
+  }
 
   function hangup(notify) {
     if (notify && (pc || offer)) send({ t: 'rtc', kind: 'end' });
@@ -94,14 +128,14 @@ if ($('start')) {
     pc?.close();
     mic?.getTracks().forEach((t) => t.stop());
     pc = mic = offer = null;
-    $('remoteAudio').srcObject = null;
+    $('remoteAudio').srcObject = $('remoteVideo').srcObject = $('localVideo').srcObject = null;
     if ($('voiceBox').open) $('voiceBox').close('');
     voiceLabel();
   }
 
   async function openPeer() {
     const seq = ++callSeq;
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: callVideo && { facingMode: 'user', width: { ideal: 640 } } });
     if (seq !== callSeq) {
       stream.getTracks().forEach((t) => t.stop());
       return null;
@@ -112,6 +146,7 @@ if ($('start')) {
     pc.ontrack = (e) => {
       $('remoteAudio').srcObject = e.streams[0];
       $('remoteAudio').play().catch(() => {});
+      if (callVideo) $('remoteVideo').srcObject = e.streams[0];
     };
     pc.onconnectionstatechange = () => {
       if (pc?.connectionState === 'connected') {
@@ -122,6 +157,7 @@ if ($('start')) {
         add('note', 'The call could not connect on this network. Try Wi-Fi.');
       }
     };
+    if (callVideo) $('localVideo').srcObject = stream;
     voiceLabel();
     return pc;
   }
@@ -141,7 +177,7 @@ if ($('start')) {
       await peer.setLocalDescription(remote ? await peer.createAnswer() : await peer.createOffer());
       await gathered(peer);
       if (peer !== pc) return;
-      send({ t: 'rtc', kind: remote ? 'answer' : 'offer', sdp: peer.localDescription.sdp });
+      send({ t: 'rtc', kind: remote ? 'answer' : 'offer', sdp: peer.localDescription.sdp, video: callVideo });
       if (!remote) {
         add('note', 'Calling ' + nick(friendId) + '…');
         ringTimer = setTimeout(() => {
@@ -152,7 +188,7 @@ if ($('start')) {
     } catch {
       send({ t: 'rtc', kind: remote ? 'decline' : 'end' });
       hangup(false);
-      add('note', 'Could not start the call. Allow microphone access and try again.');
+      add('note', 'Could not start the call. Allow microphone and camera access and try again.');
     }
   }
 
@@ -161,6 +197,8 @@ if ($('start')) {
     if (m.kind === 'offer') {
       if (pc) hangup(false);
       offer = m.sdp;
+      callVideo = m.video;
+      $('voiceKind').textContent = m.video ? 'is video calling you.' : 'is calling you.';
       $('voiceName').textContent = nick(friendId);
       $('voiceBox').returnValue = '';
       if (!$('voiceBox').open) $('voiceBox').showModal();
@@ -180,6 +218,7 @@ if ($('start')) {
     ws = new WebSocket(`${proto}://${location.host}/ws?d=${deviceId}`);
     ws.onopen = () => {
       askFriends();
+      if (canPush && friends.length && Notification.permission === 'granted') send({ t: 'vapid' });
       then && then();
     };
     ws.onmessage = (e) => e.data !== 'pong' && handle(JSON.parse(e.data));
@@ -209,7 +248,7 @@ if ($('start')) {
     $('next').textContent = state === 'ended' ? 'New chat' : state === 'waiting' ? 'Cancel' : 'End chat';
     if (!live) {
       hangup(false);
-      $('addFriend').hidden = $('voice').hidden = true;
+      $('addFriend').hidden = $('voice').hidden = $('video').hidden = true;
     }
     $('goHome').hidden = state !== 'ended';
     if (state === 'home') {
@@ -267,7 +306,9 @@ if ($('start')) {
         $('next').disabled = false;
         $('addFriend').hidden = !!friendId;
         $('addFriend').disabled = false;
+        clearTimeout(waitTimer);
         $('voice').hidden = !friendId;
+        voiceLabel();
         add('note', 'Never share personal details, photos, or money. Report anything that feels wrong.');
         $('text').focus();
         break;
@@ -285,6 +326,7 @@ if ($('start')) {
         friendId = m.id;
         $('addFriend').hidden = true;
         $('voice').hidden = false;
+        voiceLabel();
         if (!friends.some((f) => f.id === m.id)) {
           const fallback = 'Friend ' + (friends.length + 1);
           friends.push({ id: m.id, nick: fallback });
@@ -302,13 +344,24 @@ if ($('start')) {
         online.clear();
         for (const f of m.list) {
           if (!f.exists) friends = friends.filter((x) => x.id !== f.id);
-          else if (f.online) online.add(f.id);
+          else {
+            if (f.online) online.add(f.id);
+            const known = friends.find((x) => x.id === f.id);
+            if (known) known.push = f.push;
+          }
         }
         saveFriends();
         drawFriends();
         break;
       case 'calling':
-        setState('waiting', 'Asking ' + nick(m.id) + ' to chat…');
+        setState('waiting', m.notified ? 'Notification sent to ' + nick(m.id) + '…' : 'Asking ' + nick(m.id) + ' to chat…');
+        clearTimeout(waitTimer);
+        waitTimer = setTimeout(() => {
+          if (state !== 'waiting') return;
+          send({ t: 'stop' });
+          setState('ended', 'No answer');
+          add('note', 'Your friend did not answer.');
+        }, 60000);
         break;
       case 'incoming':
         if (state === 'chat' || $('callBox').open || !friends.some((f) => f.id === m.id)) break;
@@ -333,6 +386,13 @@ if ($('start')) {
         add('note', why);
         break;
       }
+      case 'vapid':
+        subscribe(m.key);
+        break;
+      case 'pushok':
+        subscribed = true;
+        drawNotify();
+        break;
       case 'rtc':
         onRtc(m);
         break;
@@ -435,8 +495,19 @@ if ($('start')) {
     if (answer && incoming) send({ t: answer === 'yes' ? 'accept' : 'decline', id: incoming });
     incoming = null;
   };
+  $('notify').onclick = async () => {
+    if ((await Notification.requestPermission()) === 'granted') connect(() => send({ t: 'vapid' }));
+    else drawNotify();
+  };
+  $('video').onclick = () => {
+    callVideo = true;
+    negotiate();
+  };
   $('voice').onclick = () => {
-    if (!pc) return negotiate();
+    if (!pc) {
+      callVideo = false;
+      return negotiate();
+    }
     hangup(true);
     add('note', 'Call ended.');
   };
@@ -452,6 +523,7 @@ if ($('start')) {
   $('next').onclick = () => {
     if (state === 'ended') return start();
     if (state === 'waiting') {
+      clearTimeout(waitTimer);
       send({ t: 'stop' });
       return setState('home');
     }

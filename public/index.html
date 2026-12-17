@@ -10,6 +10,8 @@
   <meta property="og:image" content="https://mithun84.com/share.jpg">
   <link rel="icon" href="/icon.png">
   <link rel="apple-touch-icon" href="/icon.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#e62b35">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -41,6 +43,8 @@
         <div id="friendBox" hidden>
           <h2>My friends</h2>
           <ul id="friendList"></ul>
+          <button id="notify" type="button" hidden>🔔 Turn on notifications</button>
+          <p id="notifyHint" class="sub" hidden></p>
         </div>
       </div>
 
@@ -71,10 +75,15 @@
         <span class="actions">
           <button id="goHome" type="button" hidden>Home</button>
           <button id="addFriend" type="button" hidden>Add friend</button>
-          <button id="voice" type="button" hidden>📞 Call</button>
+          <button id="voice" type="button" aria-label="Voice call" hidden>📞</button>
+          <button id="video" type="button" aria-label="Video call" hidden>🎥</button>
           <button id="report" type="button">Report</button>
           <button id="block" type="button">Block</button>
         </span>
+      </div>
+      <div id="videoBox" hidden>
+        <video id="remoteVideo" autoplay playsinline muted></video>
+        <video id="localVideo" autoplay playsinline muted></video>
       </div>
       <ol id="log" aria-live="polite"></ol>
       <div id="typing" class="sub" hidden>Typing…</div>
@@ -111,7 +120,7 @@
   <dialog id="voiceBox">
     <form method="dialog">
       <h2 id="voiceName"></h2>
-      <p class="sub">is calling you (voice).</p>
+      <p class="sub" id="voiceKind">is calling you.</p>
       <button class="primary" value="yes">Answer</button>
       <button value="no">Decline</button>
     </form>
