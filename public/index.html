@@ -29,6 +29,10 @@
           <span>Always free</span>
           <span>Chat in Bengali or English</span>
         </div>
+        <div class="verification">
+          <div id="turnstile" data-sitekey="REPLACE_WITH_TURNSTILE_SITE_KEY"></div>
+          <p id="turnstileStatus" class="sub" role="status">Complete the security check before starting.</p>
+        </div>
         <label class="agree">
           <input type="checkbox" id="agree">
           <span>I confirm that I’m 18 or older and agree to the <a href="/rules" target="_blank">Community Rules</a> and <a href="/privacy" target="_blank">Privacy Policy</a>.</span>
@@ -72,7 +76,7 @@
       <ol id="log" aria-live="polite"></ol>
       <div id="typing" class="sub" hidden>Typing…</div>
       <form id="form">
-        <button id="next" type="button">End</button>
+        <button id="next" type="button">Next / Skip</button>
         <input id="text" autocomplete="off" maxlength="500" placeholder="Write a message…" aria-label="Message">
         <button class="primary" type="submit">Send</button>
       </form>

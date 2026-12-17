@@ -1,11 +1,11 @@
 import { DurableObject } from 'cloudflare:workers';
-import { hideContacts, hasBlockedWord, seemsUnderage } from './filter.js';
+import { hideContacts, hasBlockedWord, hasLink, seemsUnderage } from './filter.js';
 
 const MAX_TEXT = 500;
-const KEEP_AFTER_END = 2 * 60 * 1000; // চ্যাট শেষে রিপোর্টের জন্য ২ মিনিট
+const KEEP_AFTER_END = 2 * 60 * 1000;
 const DAY = 24 * 60 * 60 * 1000;
 const REPORT_KEEP = 90 * DAY;
-const MAX_SOCKETS_PER_IP = 30; // মোবাইল নেটওয়ার্কে অনেকের IP এক হতে পারে
+const MAX_SOCKETS_PER_IP = 30;
 const REASONS = ['abuse', 'sexual', 'spam', 'under18', 'other'];
 const EMOJIS = ['❤️', '😂', '😮', '😢', '👍'];
 
@@ -13,7 +13,6 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === '/ws' || url.pathname.startsWith('/api/admin/')) {
-      // অন্য সাইট থেকে সংযোগ বন্ধ
       const origin = request.headers.get('Origin');
       if (origin && new URL(origin).host !== url.host) return new Response('Forbidden', { status: 403 });
       return env.LOBBY.get(env.LOBBY.idFromName('main')).fetch(request);
@@ -82,7 +81,10 @@ export class Lobby extends DurableObject {
     const [client, server] = Object.values(new WebSocketPair());
     const sid = crypto.randomUUID();
     this.ctx.acceptWebSocket(server, [sid]);
-    server.serializeAttachment({ sid, dev, ip, state: 'idle', times: [], chat: null, partner: null });
+    server.serializeAttachment({
+      sid, dev, ip, host: url.hostname, state: 'idle', times: [], messageTimes: [], chat: null, partner: null,
+      turnstileVerified: false, turnstilePending: false
+    });
     this.send(server, { t: 'hello', online: this.sockets().length, banned: this.banned(dev, ip) });
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -116,7 +118,6 @@ export class Lobby extends DurableObject {
     if (!msg || typeof msg !== 'object') return;
     const me = ws.deserializeAttachment();
 
-    // হার সীমা: ১০ সেকেন্ডে সর্বোচ্চ ৪০টি ইভেন্ট
     const now = Date.now();
     me.times = me.times.filter((t) => now - t < 10000);
     if (me.times.length >= 40) return this.send(ws, { t: 'slow' });
@@ -125,7 +126,10 @@ export class Lobby extends DurableObject {
 
     switch (msg.t) {
       case 'start':
-        if (msg.agree === true) await this.start(ws, me);
+        if (msg.agree === true) await this.start(ws, me, msg.turnstile);
+        break;
+      case 'next':
+        await this.start(ws, me);
         break;
       case 'stop':
         await this.endChat(ws, me);
@@ -160,8 +164,48 @@ export class Lobby extends DurableObject {
     if (p) this.send(p, obj);
   }
 
-  async start(ws, me) {
+  async verifyTurnstile(token, host) {
+    const secret = this.env.TURNSTILE_SECRET_KEY;
+    if (!secret) return { ok: false, reason: 'unconfigured' };
+    if (typeof token !== 'string' || token.length < 1 || token.length > 2048) {
+      return { ok: false, reason: 'invalid' };
+    }
+
+    const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ secret, response: token }),
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!response.ok) return { ok: false, reason: 'unavailable' };
+    const result = await response.json();
+    return {
+      ok: result.success === true && result.hostname === host && result.action === 'chat_start',
+      reason: result.success ? 'invalid' : 'expired'
+    };
+  }
+
+  async start(ws, me, token) {
     if (this.banned(me.dev, me.ip)) return this.send(ws, { t: 'banned' });
+    if (!me.turnstileVerified) {
+      if (me.turnstilePending) return;
+      me.turnstilePending = true;
+      this.save(ws, me);
+      let verification;
+      try {
+        verification = await this.verifyTurnstile(token, me.host);
+      } catch {
+        verification = { ok: false, reason: 'unavailable' };
+      }
+      me.turnstilePending = false;
+      if (!verification.ok) {
+        this.save(ws, me);
+        return this.send(ws, { t: 'turnstile_error', reason: verification.reason });
+      }
+      me.turnstileVerified = true;
+      this.save(ws, me);
+      this.send(ws, { t: 'verified' });
+    }
     if (me.state === 'waiting') return;
     if (me.state === 'chat') await this.endChat(ws, me);
 
@@ -194,7 +238,6 @@ export class Lobby extends DurableObject {
     this.send(other, { t: 'matched' });
   }
 
-  // চ্যাট শেষ: দুজনের অবস্থা বদলায়; chat id থেকে যায় যাতে পরে রিপোর্ট করা যায়
   async endChat(ws, me) {
     if (me.state === 'chat') {
       const p = this.peer(me.partner);
@@ -220,15 +263,20 @@ export class Lobby extends DurableObject {
     const text = msg.text.trim().slice(0, MAX_TEXT);
     if (!text) return;
 
-    const recent = this.one('SELECT COUNT(*) AS n FROM messages WHERE chat = ? AND sender = ? AND at > ?', me.chat, me.dev, Date.now() - 10000);
-    if (recent.n >= 8) return this.send(ws, { t: 'slow', ref: msg.ref });
+    const now = Date.now();
+    me.messageTimes = (me.messageTimes || []).filter((time) => now - time < 10000);
+    if (me.messageTimes.length >= 5) return this.send(ws, { t: 'slow', ref: msg.ref });
+    me.messageTimes.push(now);
+    this.save(ws, me);
 
     if (seemsUnderage(text)) {
       this.addReport(me.chat, 'under18', 'auto', 'auto', me.dev, me.ip, [{ who: 'target', text: hideContacts(text) }]);
+      this.ban('d:' + me.dev, 365 * DAY, 'auto: underage');
       await this.endChat(ws, me);
-      return this.send(ws, { t: 'underage' });
+      return;
     }
-    if (hasBlockedWord(text)) return this.send(ws, { t: 'rejected', ref: msg.ref });
+    if (hasLink(text)) return this.send(ws, { t: 'rejected', reason: 'link', ref: msg.ref });
+    if (hasBlockedWord(text)) return this.send(ws, { t: 'rejected', reason: 'language', ref: msg.ref });
 
     const clean = hideContacts(text);
     const { id } = this.one('INSERT INTO messages (chat, sender, text, at) VALUES (?, ?, ?, ?) RETURNING id', me.chat, me.dev, clean, Date.now());
@@ -266,24 +314,32 @@ export class Lobby extends DurableObject {
       const transcript = rows.map((r) => ({ who: r.sender === me.dev ? 'reporter' : 'target', text: r.text }));
       this.addReport(me.chat, reason, me.dev, me.ip, other.dev, other.ip, transcript);
 
-      // ২৪ ঘণ্টায় ৩টি আলাদা IP থেকে রিপোর্ট হলে ২৪ ঘণ্টার স্বয়ংক্রিয় ব্যান
+      // Three distinct reporter IP hashes trigger a 24-hour ban on the reported device and IP.
       const { n } = this.one(
         "SELECT COUNT(DISTINCT by_ip) AS n FROM reports WHERE target_dev = ? AND by_ip != 'auto' AND at > ?",
         other.dev, Date.now() - DAY
       );
-      if (n >= 3) this.ban('d:' + other.dev, DAY, 'auto: 3 reports');
+      if (n >= 3) {
+        this.banMany(['d:' + other.dev, 'i:' + other.ip], DAY, 'auto: 3 reports');
+      }
     }
     await this.block(ws, me);
     this.send(ws, { t: 'reported' });
   }
 
   ban(key, duration, note) {
-    this.sql.exec('INSERT OR REPLACE INTO bans (key, until, note) VALUES (?, ?, ?)', key, Date.now() + duration, note);
-    const [kind, value] = key.split(':');
+    this.banMany([key], duration, note);
+  }
+
+  banMany(keys, duration, note) {
+    const until = Date.now() + duration;
+    for (const key of keys) {
+      this.sql.exec('INSERT OR REPLACE INTO bans (key, until, note) VALUES (?, ?, ?)', key, until, note);
+    }
     for (const w of this.sockets()) {
       const a = w.deserializeAttachment();
-      if ((kind === 'd' ? a.dev : a.ip) !== value) continue;
-      this.send(w, { t: 'banned' });
+      if (!keys.includes('d:' + a.dev) && !keys.includes('i:' + a.ip)) continue;
+      this.send(w, { t: note === 'auto: underage' ? 'underage' : 'banned' });
       this.endChat(w, a);
     }
   }
