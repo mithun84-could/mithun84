@@ -143,6 +143,14 @@ dialog h2 { font-size: 1.15rem; margin: 0; }
   #form .primary { padding-inline: 10px; }
 }
 
+#friendBox { margin-top: 18px; }
+#friendBox h2 { font-size: 1.1rem; margin: 0 0 8px; }
+#friendList { list-style: none; margin: 0; padding: 0; }
+#friendList li { display: flex; align-items: center; gap: 6px; padding: 8px 0; border-top: 1px solid var(--line); }
+#friendList span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#friendList button { padding: 4px 12px; }
+#status { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
 .page { max-width: 640px; overflow-y: auto; padding-bottom: 40px; width: 100%; }
 .page h1 { font-size: 1.4rem; }
 .card { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 12px 0; overflow-wrap: anywhere; }

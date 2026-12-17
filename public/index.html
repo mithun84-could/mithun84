@@ -38,6 +38,10 @@
           <b aria-hidden="true">→</b>
         </button>
         <p id="online" class="sub online" aria-live="polite"></p>
+        <div id="friendBox" hidden>
+          <h2>My friends</h2>
+          <ul id="friendList"></ul>
+        </div>
       </div>
 
       <div class="hero-art" aria-label="Chat preview">
@@ -65,6 +69,9 @@
       <div class="bar">
         <span id="status" role="status">Finding someone…</span>
         <span class="actions">
+          <button id="goHome" type="button" hidden>Home</button>
+          <button id="addFriend" type="button" hidden>Add friend</button>
+          <button id="voice" type="button" hidden>📞 Call</button>
           <button id="report" type="button">Report</button>
           <button id="block" type="button">Block</button>
         </span>
@@ -91,6 +98,25 @@
       <button value="">Cancel</button>
     </form>
   </dialog>
+
+  <dialog id="callBox">
+    <form method="dialog">
+      <h2 id="callName"></h2>
+      <p class="sub">wants to chat with you.</p>
+      <button class="primary" value="yes">Chat</button>
+      <button value="no">Not now</button>
+    </form>
+  </dialog>
+
+  <dialog id="voiceBox">
+    <form method="dialog">
+      <h2 id="voiceName"></h2>
+      <p class="sub">is calling you (voice).</p>
+      <button class="primary" value="yes">Answer</button>
+      <button value="no">Decline</button>
+    </form>
+  </dialog>
+  <audio id="remoteAudio" autoplay></audio>
 
   <script src="/app.js"></script>
 </body>

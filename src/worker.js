@@ -6,6 +6,8 @@ const KEEP_AFTER_END = 2 * 60 * 1000; // চ্যাট শেষে রিপ�
 const DAY = 24 * 60 * 60 * 1000;
 const REPORT_KEEP = 90 * DAY;
 const MAX_SOCKETS_PER_IP = 30; // মোবাইল নেটওয়ার্কে অনেকের IP এক হতে পারে
+const FRIEND_KEEP = 180 * DAY; // এতদিন ব্যবহার না হলে বন্ধুত্ব মুছে যায়
+const MAX_FRIENDS = 50;
 const REASONS = ['abuse', 'sexual', 'spam', 'under18', 'other'];
 const EMOJIS = ['❤️', '😂', '😮', '😢', '👍'];
 
@@ -35,6 +37,7 @@ export class Lobby extends DurableObject {
       CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, at INTEGER, reason TEXT,
         by_dev TEXT, by_ip TEXT, target_dev TEXT, target_ip TEXT, transcript TEXT);
       CREATE TABLE IF NOT EXISTS bans (key TEXT PRIMARY KEY, until INTEGER, note TEXT);
+      CREATE TABLE IF NOT EXISTS friends (id TEXT PRIMARY KEY, a TEXT, b TEXT, at INTEGER, UNIQUE (a, b));
       CREATE TABLE IF NOT EXISTS blocks (a TEXT, b TEXT, until INTEGER, PRIMARY KEY (a, b));
     `);
     let salt = this.one('SELECT v FROM meta WHERE k = ?', 'salt')?.v;
@@ -106,14 +109,14 @@ export class Lobby extends DurableObject {
   }
 
   async webSocketMessage(ws, raw) {
-    if (typeof raw !== 'string' || raw.length > 4000) return;
+    if (typeof raw !== 'string' || raw.length > 20000) return;
     let msg;
     try {
       msg = JSON.parse(raw);
     } catch {
       return;
     }
-    if (!msg || typeof msg !== 'object') return;
+    if (!msg || typeof msg !== 'object' || (msg.t !== 'rtc' && raw.length > 4000)) return;
     const me = ws.deserializeAttachment();
 
     // হার সীমা: ১০ সেকেন্ডে সর্বোচ্চ ৪০টি ইভেন্ট
@@ -152,6 +155,31 @@ export class Lobby extends DurableObject {
       case 'block':
         await this.block(ws, me);
         break;
+      case 'rtc':
+        // ভয়েস কলের সংকেত: শুধু বন্ধুদের চ্যাটে, সার্ভারে কিছু রাখা হয় না
+        if (me.state === 'chat' && me.friend && ['offer', 'answer', 'end', 'decline'].includes(msg.kind)) {
+          const sdp = typeof msg.sdp === 'string' && msg.sdp.length <= 15000 ? msg.sdp : '';
+          this.relay(me, { t: 'rtc', kind: msg.kind, sdp });
+        }
+        break;
+      case 'friend':
+        this.friendRequest(ws, me);
+        break;
+      case 'friends':
+        this.friendList(ws, me, msg.ids);
+        break;
+      case 'call':
+        if (typeof msg.id === 'string') await this.call(ws, me, msg.id);
+        break;
+      case 'accept':
+        if (typeof msg.id === 'string') await this.accept(ws, me, msg.id);
+        break;
+      case 'decline':
+        if (typeof msg.id === 'string') this.decline(me, msg.id);
+        break;
+      case 'unfriend':
+        if (typeof msg.id === 'string' && this.friendOf(me, msg.id)) this.sql.exec('DELETE FROM friends WHERE id = ?', msg.id);
+        break;
     }
   }
 
@@ -183,19 +211,123 @@ export class Lobby extends DurableObject {
       return this.send(ws, { t: 'waiting', online: this.sockets().length });
     }
 
+    this.pair(ws, me, other, {});
+  }
+
+  pair(ws, me, other, extra) {
     const o = other.deserializeAttachment();
     const chat = crypto.randomUUID();
     this.sql.exec('INSERT INTO chats (id, a_dev, a_ip, b_dev, b_ip) VALUES (?, ?, ?, ?, ?)', chat, me.dev, me.ip, o.dev, o.ip);
-    Object.assign(me, { state: 'chat', chat, partner: o.sid });
-    Object.assign(o, { state: 'chat', chat, partner: me.sid });
+    Object.assign(me, { state: 'chat', chat, partner: o.sid, friend: extra.friend || null });
+    Object.assign(o, { state: 'chat', chat, partner: me.sid, friend: extra.friend || null });
     this.save(ws, me);
     this.save(other, o);
-    this.send(ws, { t: 'matched' });
-    this.send(other, { t: 'matched' });
+    this.send(ws, { t: 'matched', ...extra });
+    this.send(other, { t: 'matched', ...extra });
+  }
+
+  // বন্ধুত্ব: একই চ্যাটে দুজনই চাইলে তবেই তৈরি হয়
+  friendRequest(ws, me) {
+    if (me.state !== 'chat') return;
+    const p = this.peer(me.partner);
+    if (!p) return;
+    const o = p.deserializeAttachment();
+    me.wants = me.chat;
+    this.save(ws, me);
+    if (o.wants !== me.chat) {
+      this.send(p, { t: 'friendask' });
+      return this.send(ws, { t: 'friendwait' });
+    }
+    const [a, b] = [me.dev, o.dev].sort();
+    let id = this.one('SELECT id FROM friends WHERE a = ? AND b = ?', a, b)?.id;
+    if (!id) {
+      const count = (d) => this.one('SELECT COUNT(*) AS n FROM friends WHERE a = ? OR b = ?', d, d).n;
+      if (count(a) >= MAX_FRIENDS || count(b) >= MAX_FRIENDS) {
+        this.send(ws, { t: 'friendfull' });
+        return this.send(p, { t: 'friendfull' });
+      }
+      id = crypto.randomUUID();
+      this.sql.exec('INSERT INTO friends (id, a, b, at) VALUES (?, ?, ?, ?)', id, a, b, Date.now());
+    }
+    me.friend = o.friend = id;
+    this.save(ws, me);
+    this.save(p, o);
+    this.send(ws, { t: 'friend', id });
+    this.send(p, { t: 'friend', id });
+  }
+
+  // নিজের বন্ধুত্ব হলে অন্যজনের হ্যাশ ফেরত দেয়
+  friendOf(me, id) {
+    const f = this.one('SELECT a, b FROM friends WHERE id = ?', id);
+    if (!f || (f.a !== me.dev && f.b !== me.dev)) return null;
+    return f.a === me.dev ? f.b : f.a;
+  }
+
+  socketsOf(dev) {
+    return this.sockets().filter((w) => w.deserializeAttachment().dev === dev);
+  }
+
+  friendList(ws, me, ids) {
+    if (!Array.isArray(ids)) return;
+    const list = ids.slice(0, MAX_FRIENDS).filter((id) => typeof id === 'string').map((id) => {
+      const dev = this.friendOf(me, id);
+      return { id, exists: !!dev, online: !!dev && this.socketsOf(dev).length > 0 };
+    });
+    this.send(ws, { t: 'friends', list });
+  }
+
+  async call(ws, me, id) {
+    if (this.banned(me.dev, me.ip)) return this.send(ws, { t: 'banned' });
+    if (me.state === 'chat') return;
+    await this.endChat(ws, me);
+    const dev = this.friendOf(me, id);
+    if (!dev) return this.send(ws, { t: 'nofriend', id });
+    const all = this.socketsOf(dev);
+    if (!all.length) return this.send(ws, { t: 'nocall', why: 'offline' });
+    const free = all.filter((w) => w.deserializeAttachment().state !== 'chat');
+    if (!free.length) return this.send(ws, { t: 'nocall', why: 'busy' });
+    me.state = 'calling';
+    me.call = id;
+    me.chat = me.partner = null;
+    this.save(ws, me);
+    this.send(ws, { t: 'calling', id });
+    for (const w of free) this.send(w, { t: 'incoming', id });
+  }
+
+  caller(me, id) {
+    const dev = this.friendOf(me, id);
+    return dev && this.socketsOf(dev).find((w) => {
+      const o = w.deserializeAttachment();
+      return o.state === 'calling' && o.call === id;
+    });
+  }
+
+  async accept(ws, me, id) {
+    if (this.banned(me.dev, me.ip)) return this.send(ws, { t: 'banned' });
+    const other = this.caller(me, id);
+    if (!other) return this.send(ws, { t: 'callcancel', id });
+    await this.endChat(ws, me);
+    this.sql.exec('UPDATE friends SET at = ? WHERE id = ?', Date.now(), id);
+    this.pair(ws, me, other, { friend: id });
+  }
+
+  decline(me, id) {
+    const other = this.caller(me, id);
+    if (!other) return;
+    const o = other.deserializeAttachment();
+    o.state = 'idle';
+    o.call = null;
+    this.save(other, o);
+    this.send(other, { t: 'nocall', why: 'declined' });
   }
 
   // চ্যাট শেষ: দুজনের অবস্থা বদলায়; chat id থেকে যায় যাতে পরে রিপোর্ট করা যায়
   async endChat(ws, me) {
+    if (me.state === 'calling') {
+      const dev = this.friendOf(me, me.call);
+      if (dev) for (const w of this.socketsOf(dev)) this.send(w, { t: 'callcancel', id: me.call });
+      me.call = null;
+    }
     if (me.state === 'chat') {
       const p = this.peer(me.partner);
       if (p) {
@@ -253,6 +385,7 @@ export class Lobby extends DurableObject {
     const other = this.otherSide(me);
     if (!other) return this.send(ws, { t: 'toolate' });
     this.sql.exec('INSERT OR REPLACE INTO blocks (a, b, until) VALUES (?, ?, ?)', me.dev, other.dev, Date.now() + 30 * DAY);
+    this.sql.exec('DELETE FROM friends WHERE a = ? AND b = ?', ...[me.dev, other.dev].sort());
     await this.endChat(ws, me);
     this.send(ws, { t: 'blocked' });
   }
@@ -311,6 +444,7 @@ export class Lobby extends DurableObject {
     this.sql.exec('DELETE FROM messages WHERE chat IN (SELECT id FROM chats WHERE ended <= ?)', cutoff);
     this.sql.exec('DELETE FROM chats WHERE ended <= ?', cutoff);
     this.sql.exec('DELETE FROM reports WHERE at < ?', now - REPORT_KEEP);
+    this.sql.exec('DELETE FROM friends WHERE at < ?', now - FRIEND_KEEP);
     this.sql.exec('DELETE FROM bans WHERE until < ?', now);
     this.sql.exec('DELETE FROM blocks WHERE until < ?', now);
     if (this.one('SELECT 1 AS x FROM chats WHERE ended IS NOT NULL LIMIT 1')) await this.schedule(KEEP_AFTER_END);

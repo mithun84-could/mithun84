@@ -10,6 +10,7 @@ function el(tag, text, parent) {
 }
 
 async function api(action, body) {
+  if (/[^\x20-\x7e]/.test($('key').value)) throw new Error('The password contains non-English characters. Please copy and paste it.');
   const res = await fetch('/api/admin/' + action, {
     method: body ? 'POST' : 'GET',
     headers: { Authorization: 'Bearer ' + $('key').value },
