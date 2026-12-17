@@ -7,7 +7,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v); } catch {} }
 };
 
-// থিম
+// Theme
 const saved = store.get('theme');
 if (saved) document.documentElement.dataset.theme = saved;
 $('theme').onclick = () => {
@@ -44,7 +44,7 @@ if ($('start')) {
     ws.onclose = () => {
       ws = null;
       if (state === 'chat' || state === 'waiting') {
-        setState('ended', 'সংযোগ বিচ্ছিন্ন হয়ে গেছে');
+        setState('ended', 'Connection lost');
       }
     };
   }
@@ -59,7 +59,7 @@ if ($('start')) {
     $('text').disabled = !live;
     $('form').querySelector('[type=submit]').disabled = !live;
     $('report').disabled = $('block').disabled = !(state === 'chat' || state === 'ended');
-    $('next').textContent = state === 'ended' ? 'নতুন' : state === 'waiting' ? 'বাতিল' : 'শেষ';
+    $('next').textContent = state === 'ended' ? 'New chat' : state === 'waiting' ? 'Cancel' : 'End chat';
     if (!live) $('typing').hidden = true;
   }
 
@@ -75,7 +75,7 @@ if ($('start')) {
   function start() {
     connect(() => {
       log.textContent = '';
-      setState('waiting', 'কাউকে খোঁজা হচ্ছে…');
+      setState('waiting', 'Finding someone…');
       send({ t: 'start', agree: true });
     });
   }
@@ -88,22 +88,22 @@ if ($('start')) {
   }
   document.addEventListener('visibilitychange', () => {
     markSeen();
-    if (!document.hidden) document.title = 'Mithun84 — অচেনা একজনের সাথে আড্ডা';
+    if (!document.hidden) document.title = 'Mithun84 — Meet someone new';
   });
 
   function handle(m) {
     switch (m.t) {
       case 'hello':
-        $('online').textContent = `এখন অনলাইনে: ${m.online.toLocaleString('bn-BD')} জন`;
+        $('online').textContent = `Online now: ${m.online.toLocaleString('en-US')}`;
         if (m.banned) handle({ t: 'banned' });
         break;
       case 'waiting':
-        setState('waiting', 'কাউকে খোঁজা হচ্ছে… একটু অপেক্ষা করুন');
+        setState('waiting', 'Finding someone… hang tight');
         break;
       case 'matched':
         log.textContent = '';
-        setState('chat', 'একজনকে পাওয়া গেছে');
-        add('note', 'ব্যক্তিগত তথ্য, ছবি বা টাকা কাউকে দেবেন না। সমস্যা হলে রিপোর্ট করুন।');
+        setState('chat', 'You’re connected');
+        add('note', 'Never share personal details, photos, or money. Report anything that feels wrong.');
         $('text').focus();
         break;
       case 'msg':
@@ -114,7 +114,7 @@ if ($('start')) {
           li.tabIndex = 0;
         }
         unseen = m.id;
-        if (document.hidden) document.title = '💬 নতুন মেসেজ';
+        if (document.hidden) document.title = '💬 New message';
         markSeen();
         break;
       case 'sent': {
@@ -128,11 +128,11 @@ if ($('start')) {
       }
       case 'rejected':
         log.querySelector(`[data-ref="${Number(m.ref)}"]`)?.remove();
-        add('note', 'অশালীন শব্দ থাকায় মেসেজটি পাঠানো হয়নি।');
+        add('note', 'Your message could not be sent because it contains inappropriate language.');
         break;
       case 'slow':
         log.querySelector(`[data-ref="${Number(m.ref)}"]`)?.remove();
-        add('note', 'একটু ধীরে লিখুন।');
+        add('note', 'You’re sending messages too quickly. Please slow down.');
         break;
       case 'typing':
         $('typing').hidden = false;
@@ -146,7 +146,7 @@ if ($('start')) {
           if (li) {
             const s = document.createElement('span');
             s.className = 'meta';
-            s.textContent = 'দেখেছে';
+            s.textContent = 'Seen';
             li.append(s);
             log.scrollTop = log.scrollHeight;
           }
@@ -165,30 +165,30 @@ if ($('start')) {
       }
       case 'ended':
         if (state === 'home') break;
-        setState('ended', 'চ্যাট শেষ');
-        add('note', m.by === 'partner' ? 'অন্যজন চ্যাট ছেড়ে গেছেন।' : 'আপনি চ্যাট শেষ করেছেন।');
+        setState('ended', 'Chat ended');
+        add('note', m.by === 'partner' ? 'Your chat partner left the conversation.' : 'You ended the conversation.');
         break;
       case 'blocked':
-        setState('ended', 'চ্যাট শেষ');
-        add('note', 'ব্লক করা হয়েছে। ৩০ দিন তার সাথে আর মিলবে না।');
+        setState('ended', 'Chat ended');
+        add('note', 'This person is blocked. You will not be matched with them for 30 days.');
         $('block').disabled = true;
         break;
       case 'reported':
-        add('note', 'রিপোর্ট জমা হয়েছে। ধন্যবাদ।');
+        add('note', 'Report submitted. Thank you for helping keep the community safe.');
         $('report').disabled = true;
         break;
       case 'toolate':
-        add('note', 'অনেক দেরি হয়ে গেছে, চ্যাটটি মুছে ফেলা হয়েছে।');
+        add('note', 'This chat expired and has been deleted.');
         break;
       case 'underage':
-        setState('ended', 'চ্যাট বন্ধ করা হয়েছে');
-        add('note', 'এই সাইট শুধু ১৮ বা বেশি বয়সীদের জন্য। তোমার বয়স কম হলে সাইটটি ব্যবহার কোরো না।');
+        setState('ended', 'Chat closed');
+        add('note', 'Mithun84 is for adults 18 and older. Please do not use this site if you are under 18.');
         $('next').disabled = true;
         $('report').disabled = $('block').disabled = true;
         break;
       case 'banned':
-        setState('ended', 'আপনি আপাতত চ্যাট করতে পারবেন না');
-        add('note', 'নিয়ম ভাঙার অভিযোগে আপনাকে সাময়িকভাবে বন্ধ করা হয়েছে।');
+        setState('ended', 'Chat temporarily unavailable');
+        add('note', 'Your access has been temporarily suspended following a report of rule violations.');
         $('next').disabled = true;
         break;
     }
@@ -203,10 +203,10 @@ if ($('start')) {
       send({ t: 'stop' });
       return setState('home');
     }
-    // ভুল চাপ এড়াতে দুইবার
-    if ($('next').textContent === 'শেষ') {
-      $('next').textContent = 'নিশ্চিত?';
-      setTimeout(() => state === 'chat' && ($('next').textContent = 'শেষ'), 2500);
+    // Require confirmation before ending an active chat.
+    if ($('next').textContent === 'End chat') {
+      $('next').textContent = 'Tap to confirm';
+      setTimeout(() => state === 'chat' && ($('next').textContent = 'End chat'), 2500);
     } else {
       send({ t: 'stop' });
     }
@@ -230,7 +230,7 @@ if ($('start')) {
     }
   };
 
-  // অন্যজনের মেসেজে চাপলে ইমোজি
+  // Show reactions when a partner's message is selected.
   function openPicker(e) {
     const li = e.target.closest('li.theirs');
     log.querySelector('.picker')?.remove();
@@ -259,10 +259,10 @@ if ($('start')) {
     $('reportBox').showModal();
   };
   $('reportBox').onclose = () => $('reportBox').returnValue && send({ t: 'report', reason: $('reportBox').returnValue });
-  $('block').onclick = () => confirm('এই ব্যক্তিকে ব্লক করে চ্যাট শেষ করবেন?') && send({ t: 'block' });
+  $('block').onclick = () => confirm('Block this person and end the chat?') && send({ t: 'block' });
 
-  // নতুন চ্যাট শুরু হলে "শেষ/নতুন" বাটন আবার সচল
-  new MutationObserver(() => { if ($('status').textContent.includes('খোঁজা')) $('next').disabled = false; })
+  // Re-enable the next-chat button when a new match search begins.
+  new MutationObserver(() => { if ($('status').textContent.includes('Finding')) $('next').disabled = false; })
     .observe($('status'), { childList: true, subtree: true, characterData: true });
 
   connect();

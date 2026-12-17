@@ -320,14 +320,14 @@ export class Lobby extends DurableObject {
   async admin(request, url, ip) {
     const json = (data, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
     const key = this.env.ADMIN_KEY;
-    if (!key || key.length < 12) return json({ error: 'ADMIN_KEY সেট করা নেই (কমপক্ষে ১২ অক্ষর)' }, 503);
+    if (!key || key.length < 12) return json({ error: 'ADMIN_KEY is not configured (must be at least 12 characters)' }, 503);
 
     const fail = this.failedLogins.get(ip) || { n: 0, at: 0 };
-    if (fail.n >= 5 && Date.now() - fail.at < 10 * 60 * 1000) return json({ error: 'অনেকবার ভুল হয়েছে, ১০ মিনিট পরে চেষ্টা করুন' }, 429);
+    if (fail.n >= 5 && Date.now() - fail.at < 10 * 60 * 1000) return json({ error: 'Too many failed attempts. Try again in 10 minutes.' }, 429);
     const given = request.headers.get('Authorization') || '';
     if ((await this.hash(given)) !== (await this.hash('Bearer ' + key))) {
       this.failedLogins.set(ip, { n: fail.n + 1, at: Date.now() });
-      return json({ error: 'পাসওয়ার্ড ভুল' }, 401);
+      return json({ error: 'Incorrect password' }, 401);
     }
     this.failedLogins.delete(ip);
 
@@ -343,7 +343,7 @@ export class Lobby extends DurableObject {
     const body = await request.json().catch(() => ({}));
     if (action === 'ban') {
       const r = this.one('SELECT * FROM reports WHERE id = ?', body.id);
-      if (!r) return json({ error: 'রিপোর্ট পাওয়া যায়নি' }, 404);
+      if (!r) return json({ error: 'Report not found' }, 404);
       const days = Math.min(Math.max(Number(body.days) || 7, 1), 365);
       this.ban('d:' + r.target_dev, days * DAY, 'admin: ' + r.reason);
       this.sql.exec('DELETE FROM reports WHERE id = ?', r.id);
