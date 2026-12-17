@@ -116,7 +116,9 @@ if ($('start')) {
 
   // ---- Voice call (friends only) ----
   function voiceLabel() {
-    $('voice').textContent = pc ? 'Hang up' : '📞';
+    $('voice').classList.toggle('hang', !!pc);
+    $('voice').title = pc ? 'Hang up' : 'Voice call';
+    $('voice').setAttribute('aria-label', $('voice').title);
     $('video').hidden = !!pc || state !== 'chat' || !friendId;
     $('videoBox').hidden = !(pc && callVideo);
   }
@@ -245,7 +247,7 @@ if ($('start')) {
     $('text').disabled = !live;
     $('form').querySelector('[type=submit]').disabled = !live;
     $('report').disabled = $('block').disabled = !(state === 'chat' || state === 'ended');
-    $('next').textContent = state === 'ended' ? 'New chat' : state === 'waiting' ? 'Cancel' : 'End chat';
+    $('next').textContent = state === 'ended' ? 'Next' : state === 'waiting' ? 'Cancel' : 'End chat';
     if (!live) {
       hangup(false);
       $('addFriend').hidden = $('voice').hidden = $('video').hidden = true;
@@ -317,7 +319,7 @@ if ($('start')) {
         add('note', 'Friend request sent. You become friends if they accept.');
         break;
       case 'friendask':
-        add('note', 'Your partner wants to be friends. Tap “Add friend” above to accept.');
+        add('note', 'Your partner wants to be friends. Tap the red add-friend button above to accept.');
         break;
       case 'friendfull':
         add('note', 'A friend list is full, so you could not be added.');
@@ -530,6 +532,7 @@ if ($('start')) {
     // Require confirmation before ending an active chat.
     if ($('next').textContent === 'End chat') {
       $('next').textContent = 'Tap to confirm';
+      styleNext();
       setTimeout(() => state === 'chat' && ($('next').textContent = 'End chat'), 2500);
     } else {
       send({ t: 'stop' });
@@ -588,6 +591,12 @@ if ($('start')) {
   // Re-enable the next-chat button when a new match search begins.
   new MutationObserver(() => { if ($('status').textContent.includes('Finding')) $('next').disabled = false; })
     .observe($('status'), { childList: true, subtree: true, characterData: true });
+
+  // Style the next button according to what it currently does.
+  const kinds = { 'End chat': 'end', End: 'end', 'Tap to confirm': 'confirm', Next: 'next', Cancel: 'cancel' };
+  const styleNext = () => ($('next').dataset.kind = kinds[$('next').textContent] || 'end');
+  new MutationObserver(styleNext).observe($('next'), { childList: true });
+  styleNext();
 
   drawFriends();
   connect();
